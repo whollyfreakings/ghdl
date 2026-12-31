@@ -605,7 +605,8 @@ package body Synth.Vhdl_Decls is
       --  Subtype indication may not be present.
       if Atype /= Null_Node then
          if Get_Kind (Name) not in Iir_Kinds_External_Name
-           or else Get_Kind (Get_Parent (Decl)) not in Iir_Kinds_Subprogram_Body
+           or else
+              Get_Kind (Get_Parent (Decl)) not in Iir_Kinds_Subprogram_Body
          then
             Synth_Subtype_Indication (Syn_Inst, Atype);
          else
@@ -910,7 +911,11 @@ package body Synth.Vhdl_Decls is
             if Is_Connected_To_Inout (Get_Output (Inst, 0)) then
                return True;
             end if;
-         elsif Get_Inout_Flag (Smod, Get_Input_Idx (Snk)) then
+         elsif Get_Input_Idx (Snk) < Get_Nbr_Inputs (Smod)
+           and then Get_Inout_Flag (Smod, Get_Input_Idx (Snk))
+         then
+            --  Note: the number of inputs of some gates (like pmux) is not
+            --  fixed; the extra ones are not described by the module.
             return True;
          end if;
 

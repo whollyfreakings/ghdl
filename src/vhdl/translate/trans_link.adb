@@ -35,6 +35,7 @@ with Grt.Values;
 with Grt.Names;
 with Grt.External_Names;
 with Grt.Std_Logic_1164;
+with Grt.Numeric_Std;
 
 package body Trans_Link is
    procedure Def (Decl : O_Dnode; Addr : Address)
@@ -233,6 +234,10 @@ package body Trans_Link is
            Grt.Signals.Ghdl_Signal_Release_Eff'Address);
       Def (Trans_Decls.Ghdl_Signal_Release_Drv,
            Grt.Signals.Ghdl_Signal_Release_Drv'Address);
+      Def (Trans_Decls.Ghdl_Signal_Release_Dfl,
+           Grt.Signals.Ghdl_Signal_Release_Dfl'Address);
+      Def (Trans_Decls.Ghdl_Signal_Force_Set_Default,
+           Grt.Signals.Ghdl_Signal_Force_Set_Default'Address);
 
       Def (Trans_Decls.Ghdl_Create_Signal_B1,
            Grt.Signals.Ghdl_Create_Signal_B1'Address);
@@ -481,6 +486,15 @@ package body Trans_Link is
            Grt.Std_Logic_1164.Ghdl_Std_Ulogic_Array_Match_Eq'Address);
       Def (Trans_Decls.Ghdl_Std_Ulogic_Array_Match_Ne,
            Grt.Std_Logic_1164.Ghdl_Std_Ulogic_Array_Match_Ne'Address);
+
+      Def (Trans_Decls.Ghdl_Numeric_Std_Add_Uns,
+           Grt.Numeric_Std.Ghdl_Numeric_Std_Add_Uns'Address);
+      Def (Trans_Decls.Ghdl_Numeric_Std_Add_Sgn,
+           Grt.Numeric_Std.Ghdl_Numeric_Std_Add_Sgn'Address);
+      Def (Trans_Decls.Ghdl_Numeric_Std_Sub_Uns,
+           Grt.Numeric_Std.Ghdl_Numeric_Std_Sub_Uns'Address);
+      Def (Trans_Decls.Ghdl_Numeric_Std_Sub_Sgn,
+           Grt.Numeric_Std.Ghdl_Numeric_Std_Sub_Sgn'Address);
 
       Def (Trans_Decls.Ghdl_To_String_I32,
            Grt.Images.Ghdl_To_String_I32'Address);

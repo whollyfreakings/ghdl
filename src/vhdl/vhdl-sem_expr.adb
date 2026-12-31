@@ -17,6 +17,7 @@
 with Grt.Algos;
 with Errorout; use Errorout;
 with Name_Table;
+with Std_Names;
 with Str_Table;
 with Flags; use Flags;
 
@@ -915,10 +916,29 @@ package body Vhdl.Sem_Expr is
    is
       pragma Assert (Get_Kind (Imp) = Iir_Kind_Function_Declaration);
       Parent : constant Iir := Get_Parent (Imp);
+      Unit : Iir;
+      Id : Name_Id;
    begin
-      --  TODO: numeric_bit, numeric_bit_unsigned, numeric_std_unsigned.
-      return Parent = Vhdl.Ieee.Numeric.Numeric_Std_Pkg
-        or Parent = Vhdl.Ieee.Std_Logic_1164.Std_Logic_1164_Pkg;
+      --  LRM08 9.4.2 includes all the operations of these packages, but only
+      --  those which are recognized can be evaluated.
+      if Get_Implicit_Definition (Imp) not in Iir_Predefined_IEEE_Explicit
+        or else Get_Kind (Parent) /= Iir_Kind_Package_Declaration
+      then
+         return False;
+      end if;
+      Unit := Get_Parent (Parent);
+      if Get_Kind (Unit) /= Iir_Kind_Design_Unit
+        or else (Get_Identifier (Get_Library (Get_Design_File (Unit)))
+                   /= Std_Names.Name_Ieee)
+      then
+         return False;
+      end if;
+      Id := Get_Identifier (Parent);
+      return Id = Std_Names.Name_Std_Logic_1164
+        or Id = Std_Names.Name_Numeric_Bit
+        or Id = Std_Names.Name_Numeric_Std
+        or Id = Std_Names.Name_Numeric_Std_Unsigned
+        or Id = Name_Table.Get_Identifier ("numeric_bit_unsigned");
    end Is_Ieee_Operation;
 
    procedure Set_Function_Call_Staticness (Expr : Iir; Imp : Iir)
@@ -935,7 +955,7 @@ package body Vhdl.Sem_Expr is
       --     and whose actual parameters are each globally static
       --     expressions.
       --
-      --  LRM08 9.4.2 Locally statuc primaries
+      --  LRM08 9.4.2 Locally static primaries
       --  [...] if every operator in the expression denotes [...] an operator
       --  defined in one of the packages STD_LOGIC_1164, NUMERIC_BIT,
       --  NUMERIC_STD, NUMERIC_BIT_UNSIGNED or NUMERIC_STD_UNSIGNED in library
@@ -4599,9 +4619,13 @@ package body Vhdl.Sem_Expr is
                Rng : Iir;
             begin
                if St /= Null_Iir then
-                  Rng := Get_Range_Constraint (St);
-                  Free_Iir (Get_Right_Limit_Expr (Rng));
-                  Free_Iir (Rng);
+                  --  The range is not owned if it is referenced, like
+                  --  X'range.
+                  if not Get_Is_Ref (St) then
+                     Rng := Get_Range_Constraint (St);
+                     Free_Iir (Get_Right_Limit_Expr (Rng));
+                     Free_Iir (Rng);
+                  end if;
                   Free_Iir (St);
                end if;
             end;

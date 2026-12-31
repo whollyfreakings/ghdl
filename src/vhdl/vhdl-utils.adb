@@ -404,6 +404,13 @@ package body Vhdl.Utils is
       end loop;
    end Get_Object_Prefix;
 
+   function Is_Force_Mode_Unknown (Stmt : Iir) return Boolean is
+   begin
+      return not Get_Has_Force_Mode (Stmt)
+        and then (Get_Kind (Get_Object_Prefix (Get_Target (Stmt)))
+                    = Iir_Kind_External_Signal_Name);
+   end Is_Force_Mode_Unknown;
+
    function Is_Object_Name (Name : Iir) return Boolean
    is
       Obj : constant Iir := Name_To_Object (Name);
@@ -2428,6 +2435,20 @@ package body Vhdl.Utils is
             Error_Kind ("get_mode_view_from_name", Name);
       end case;
    end Get_Mode_View_From_Name;
+
+   function Is_Std_Ulogic_Matching_Case (Stmt : Iir) return Boolean
+   is
+      Expr_Type : Iir;
+   begin
+      if not Get_Matching_Flag (Stmt) then
+         return False;
+      end if;
+      Expr_Type := Get_Base_Type (Get_Type (Get_Expression (Stmt)));
+      if Get_Kind (Expr_Type) in Iir_Kinds_Array_Type_Definition then
+         Expr_Type := Get_Base_Type (Get_Element_Subtype (Expr_Type));
+      end if;
+      return Expr_Type /= Vhdl.Std_Package.Bit_Type_Definition;
+   end Is_Std_Ulogic_Matching_Case;
 
    function Get_Source_Identifier (Decl : Iir) return Name_Id
    is

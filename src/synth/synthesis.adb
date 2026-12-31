@@ -22,6 +22,7 @@ with Name_Table; use Name_Table;
 with Netlists.Cleanup;
 with Netlists.Inference;
 with Netlists.Memories;
+with Netlists.Memarray;
 with Netlists.Expands;
 
 with Elab.Vhdl_Values.Debug;
@@ -95,7 +96,9 @@ package body Synthesis is
       return Base;
    end Synth_Design;
 
-   procedure Instance_Passes (Ctxt : Context_Acc; M : Module) is
+   procedure Instance_Passes (Ctxt : Context_Acc; M : Module)
+   is
+      Changed : Boolean;
    begin
       if not Synth.Flags.Flag_Debug_Nonull then
          Netlists.Cleanup.Replace_Null_Inputs (Ctxt, M);
@@ -106,6 +109,16 @@ package body Synthesis is
       --  the one created for 'rising_egde (clk) and not rst'.
       if not Synth.Flags.Flag_Debug_Nocleanup then
          Netlists.Cleanup.Mark_And_Sweep (M);
+      end if;
+
+      if not Synth.Flags.Flag_Debug_Nomemory1
+        and then not Synth.Flags.Flag_Debug_Noinference
+      then
+         Netlists.Memarray.Split_Memory_Arrays (Ctxt, M, Changed);
+         if Changed then
+            --  Remove the previous signals.
+            Netlists.Cleanup.Mark_And_Sweep (M);
+         end if;
       end if;
 
       if not Synth.Flags.Flag_Debug_Noinference then
@@ -121,6 +134,17 @@ package body Synthesis is
          --  Remove remaining clock edge gates.
          Netlists.Cleanup.Mark_And_Sweep (M);
          Netlists.Memories.Check_Multiports (M);
+      end if;
+
+      --  A clock edge which is not the clock of a flip-flop or of a memory
+      --  would silently give a wrong netlist.  Unused gates must have been
+      --  removed; do not add messages after another error.
+      if not Synth.Flags.Flag_Debug_Noinference
+        and then not Synth.Flags.Flag_Debug_Nocleanup
+        and then not Synth.Flags.Flag_Debug_Nomemory2
+        and then Errorout.Nbr_Errors = 0
+      then
+         Netlists.Inference.Check_Clock_Edges (M);
       end if;
 
       if not Synth.Flags.Flag_Debug_Noexpand then

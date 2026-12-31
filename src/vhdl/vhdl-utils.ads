@@ -68,6 +68,11 @@ package Vhdl.Utils is
    function Get_Object_Prefix (Name: Iir; With_Alias : Boolean := True)
                               return Iir;
 
+   --  Return True if the force mode of STMT (a force or a release assignment)
+   --  is not known at analysis: there is no force mode, and the target is an
+   --  external name (so the mode of the object is not known).
+   function Is_Force_Mode_Unknown (Stmt : Iir) return Boolean;
+
    --  Return TRUE if NAME is a name that designate an object (ie a constant,
    --  a variable, a signal or a file).
    function Is_Object_Name (Name : Iir) return Boolean;
@@ -519,6 +524,11 @@ package Vhdl.Utils is
    --  Reversed is set if the view is reversed (due to 'Converse).
    procedure Get_Mode_View_From_Name
      (Name : Iir; View : out Iir; Reversed : out Boolean);
+
+   --  Return True iff STMT (a case statement or a selected assignment) is a
+   --  matching one and its expression has std_ulogic values.  For type bit,
+   --  there is no difference with an ordinary statement.
+   function Is_Std_Ulogic_Matching_Case (Stmt : Iir) return Boolean;
 
    --  Like Get_Identifier but return a Name_Id for the same casing as it
    --  appears in the source file.

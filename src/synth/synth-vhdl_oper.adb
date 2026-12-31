@@ -55,8 +55,9 @@ package body Synth.Vhdl_Oper is
    begin
       if Is_Static (Val.Val) and then Val.Typ.Kind = Type_Discrete then
          if Val.Typ.Drange.Is_Signed and then Read_Discrete (Val) < 0 then
-            --  TODO.
-            raise Internal_Error;
+            --  Possible with the synopsys packages, which use the two's
+            --  complement of a negative value.
+            Res := Build2_Const_Int (Ctxt, Read_Discrete (Val), W);
          else
             Res := Build2_Const_Uns
               (Ctxt, To_Uns64 (Read_Discrete (Val)), W);
@@ -215,14 +216,22 @@ package body Synth.Vhdl_Oper is
       Nv : Net;
       Nm : Net;
       Res : Net;
+      Len : Iir_Index32;
    begin
+      if Cst.Typ.Kind = Type_Logic then
+         --  A scalar.
+         Len := 1;
+      else
+         Len := Vec_Length (Cst.Typ);
+      end if;
+
       --  Flatten 0/1 DC.
       Mask := new Uns32_Arr'(0 .. Nwords - 1 => 0);
       Vals := new Uns32_Arr'(0 .. Nwords - 1 => 0);
 
       Boff := 0;
       Woff := 0;
-      for I in reverse 1 .. Vec_Length (Cst.Typ) loop
+      for I in reverse 1 .. Len loop
          case Read_U8 (Cst.Val.Mem + Size_Type (I - 1)) is
             when Std_Logic_0_Pos
               |  Std_Logic_L_Pos =>
@@ -2599,6 +2608,7 @@ package body Synth.Vhdl_Oper is
          when Iir_Predefined_Ieee_Numeric_Std_Match_Log =>
             --  std_match of two bits: '-' matches any value.
             declare
+               use Synth.Ieee.Std_Logic_1164;
                Cst, Oper : Valtyp;
                Res : Net;
             begin
@@ -2611,7 +2621,7 @@ package body Synth.Vhdl_Oper is
                end if;
                if Is_Static (Cst.Val) then
                   Strip_Const (Cst);
-                  case Synth.Ieee.Std_Logic_1164.Std_Ulogic'Val (Read_Discrete (Cst)) is
+                  case Std_Ulogic'Val (Read_Discrete (Cst)) is
                      when '1' | 'H' =>
                         Res := Get_Net (Ctxt, Oper);
                      when '0' | 'L' =>

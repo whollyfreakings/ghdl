@@ -309,6 +309,7 @@ package body Simul.Vhdl_Simul is
    procedure Force_Signal_Value (Target: Memtyp;
                                  Kind : Force_Kind;
                                  Mode : Iir_Force_Mode;
+                                 Mode_Unknown : Boolean;
                                  Val : Memtyp)
    is
       Sig : Ghdl_Signal_Ptr;
@@ -329,12 +330,16 @@ package body Simul.Vhdl_Simul is
                when Deposite =>
                   raise Internal_Error;
             end case;
-            case Mode is
-               when Iir_Force_In =>
-                  Fmode := Force_Effective;
-               when Iir_Force_Out =>
-                  Fmode := Force_Driving;
-            end case;
+            if Mode_Unknown then
+               Fmode := Get_Default_Force_Mode (Sig);
+            else
+               case Mode is
+                  when Iir_Force_In =>
+                     Fmode := Force_Effective;
+                  when Iir_Force_Out =>
+                     Fmode := Force_Driving;
+               end case;
+            end if;
             Ghdl_Signal_Force_Any (Sig, Kind, Fmode, Fval);
          when Type_Vector
            | Type_Array =>
@@ -353,7 +358,7 @@ package body Simul.Vhdl_Simul is
                   end if;
                   Force_Signal_Value
                     ((El, Sig_Index (Target.Mem, (I - 1) * El.W)),
-                     Kind, Mode, Smem);
+                     Kind, Mode, Mode_Unknown, Smem);
                end loop;
             end;
          when Type_Record =>
@@ -369,7 +374,7 @@ package body Simul.Vhdl_Simul is
                   end if;
                   Force_Signal_Value
                     ((E.Typ, Sig_Index (Target.Mem, E.Offs.Net_Off)),
-                     Kind, Mode, Smem);
+                     Kind, Mode, Mode_Unknown, Smem);
                end;
             end loop;
          when others =>
@@ -1134,6 +1139,7 @@ package body Simul.Vhdl_Simul is
    is
       use Synth.Vhdl_Expr;
       Mode : constant Iir_Force_Mode := Get_Force_Mode (Stmt);
+      Mode_Unknown : constant Boolean := Is_Force_Mode_Unknown (Stmt);
 
       procedure Execute_Force_Signal (Inst : Synth_Instance_Acc;
                                       Target : Target_Info;
@@ -1170,7 +1176,7 @@ package body Simul.Vhdl_Simul is
                else
                   Mem := Null_Memtyp;
                end if;
-               Force_Signal_Value (Sig, Kind, Mode, Mem);
+               Force_Signal_Value (Sig, Kind, Mode, Mode_Unknown, Mem);
 
             when Target_Memory =>
                raise Internal_Error;
@@ -1503,6 +1509,8 @@ package body Simul.Vhdl_Simul is
                   Synth.Vhdl_Stmts.Init_For_Loop_Statement (Inst, Stmt, Val);
                   if Elab.Vhdl_Objtypes.In_Range (Val.Typ.Drange,
                                                   Read_Discrete (Val))
+                    and then
+                    Get_Sequential_Statement_Chain (Stmt) /= Null_Node
                   then
                      Stmt := Get_Sequential_Statement_Chain (Stmt);
                   else
@@ -1512,7 +1520,12 @@ package body Simul.Vhdl_Simul is
                end;
             when Iir_Kind_While_Loop_Statement =>
                if Execute_Condition (Inst, Get_Condition (Stmt)) then
-                  Stmt := Get_Sequential_Statement_Chain (Stmt);
+                  if Get_Sequential_Statement_Chain (Stmt) /= Null_Node then
+                     Stmt := Get_Sequential_Statement_Chain (Stmt);
+                  else
+                     --  Empty body: evaluate the condition again.
+                     null;
+                  end if;
                else
                   Next_Statement (Process, Stmt);
                end if;
@@ -1610,7 +1623,13 @@ package body Simul.Vhdl_Simul is
                   Els := Stmt;
                   loop
                      if Execute_Condition (Inst, Get_Condition (Els)) then
-                        Stmt := Get_Sequential_Statement_Chain (Els);
+                        if Get_Sequential_Statement_Chain (Els) /= Null_Node
+                        then
+                           Stmt := Get_Sequential_Statement_Chain (Els);
+                        else
+                           --  No statements in this branch.
+                           Next_Statement (Process, Stmt);
+                        end if;
                         exit;
                      end if;
 
@@ -1627,12 +1646,19 @@ package body Simul.Vhdl_Simul is
                   Expr : constant Node := Get_Expression (Stmt);
                   Marker : Mark_Type;
                   Sel : Valtyp;
+                  First : Node;
                begin
                   Mark_Expr_Pool (Marker);
                   Sel := Synth_Expression_With_Basetype (Inst, Expr);
-                  Stmt := Synth.Vhdl_Stmts.Execute_Static_Case_Statement
+                  First := Synth.Vhdl_Stmts.Execute_Static_Case_Statement
                     (Inst, Stmt, Sel);
                   Release_Expr_Pool (Marker);
+                  if First /= Null_Node then
+                     Stmt := First;
+                  else
+                     --  No statements in this alternative.
+                     Next_Statement (Process, Stmt);
+                  end if;
                end;
 
             when Iir_Kind_Assertion_Statement =>
@@ -3574,7 +3600,7 @@ package body Simul.Vhdl_Simul is
       Nval : constant Memory_Ptr := Ec.Val + E.Collapsed_Offs.Mem_Off;
    begin
       if Get_Kind (E.Decl) /= Iir_Kind_Interface_View_Declaration
-        and then Get_Mode (E.Decl) in Iir_Out_Modes
+        and then Get_Mode (E.Decl) in Iir_Buffer_Mode | Iir_Out_Modes
       then
          --  As an out connection creates a source, if a signal is
          --  collapsed and has no source, an extra source needs to be

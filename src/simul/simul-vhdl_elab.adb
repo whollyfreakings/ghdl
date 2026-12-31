@@ -1193,7 +1193,9 @@ package body Simul.Vhdl_Elab is
             --  on declarations within the process.
             Count_Process_Implicit_Signals (Get_Declaration_Chain (Stmt));
          when Iir_Kind_Psl_Default_Clock
-           | Iir_Kind_Psl_Declaration =>
+           | Iir_Kind_Psl_Declaration
+           | Iir_Kind_Psl_Restrict_Directive =>
+            --  A restriction is only for formal verification.
             null;
          when Iir_Kind_Psl_Assert_Directive
            | Iir_Kind_Psl_Assume_Directive
@@ -1365,7 +1367,7 @@ package body Simul.Vhdl_Elab is
             E : Signal_Entry renames Signals_Table.Table (I);
             Is_Out : constant Boolean :=
               Get_Kind (E.Decl) = Iir_Kind_Interface_Signal_Declaration
-              and then Get_Mode (E.Decl) in Iir_Out_Modes;
+              and then Get_Mode (E.Decl) in Iir_Buffer_Mode | Iir_Out_Modes;
             Collapsed_By : Signal_Index_Type;
          begin
             --  Propagate Has_Active flag.

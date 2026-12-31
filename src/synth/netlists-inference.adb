@@ -24,6 +24,7 @@ with Netlists.Gates_Ports; use Netlists.Gates_Ports;
 with Netlists.Locations; use Netlists.Locations;
 with Netlists.Errors; use Netlists.Errors;
 with Netlists.Internings;
+with Netlists.Concats;
 with Netlists.Folds; use Netlists.Folds;
 with Netlists.Memories; use Netlists.Memories;
 
@@ -300,6 +301,24 @@ package body Netlists.Inference is
                end if;
                Val := Res;
             end;
+         when Concat_Module_Id =>
+            --  Select the input if it has all the bits.
+            declare
+               Ioff : Uns32;
+               N : Net;
+            begin
+               Ioff := Get_Width (Val);
+               for I in 1 .. Get_Nbr_Inputs (Inst) loop
+                  N := Get_Input_Net (Inst, I - 1);
+                  Ioff := Ioff - Get_Width (N);
+                  if Off >= Ioff and then Off + W <= Ioff + Get_Width (N) then
+                     Val := N;
+                     Push_Extract (Ctxt, Val, Off - Ioff, Last_Mux, W);
+                     return;
+                  end if;
+               end loop;
+            end;
+            Val := Build2_Extract (Ctxt, Val, Off, W, Loc);
          when others =>
             Val := Build2_Extract (Ctxt, Val, Off, W, Loc);
       end case;
@@ -673,6 +692,13 @@ package body Netlists.Inference is
       return Res;
    end Infere_FF;
 
+   --  Whether N is the value of an inout port.  It is used by the port even
+   --  if nothing else reads it.
+   function Is_Inout_Value (N : Net) return Boolean is
+   begin
+      return Get_Id (Get_Net_Parent (N)) in Id_Inout | Id_Iinout | Id_Ioport;
+   end Is_Inout_Value;
+
    --  Detect false combinational loop.  They can easily appear when variables
    --  are only used in one branch:
    --    process (all)
@@ -748,6 +774,10 @@ package body Netlists.Inference is
 
       Res : Boolean;
    begin
+      if Is_Inout_Value (Prev_Val) then
+         return False;
+      end if;
+
       Inst_Interning.Init (T);
 
       Res := Walk_Nets (Prev_Val);
@@ -906,6 +936,15 @@ package body Netlists.Inference is
                end if;
                Inp := Get_Next_Sink (Inp);
             end loop;
+         end;
+      elsif Get_Id (Get_Net_Parent (Prev_Val)) in Id_Inout | Id_Iinout then
+         --  Input 1 of the gate is the port of the module.
+         declare
+            Port : constant Net :=
+              Get_Input_Net (Get_Net_Parent (Prev_Val), 1);
+         begin
+            Name := Get_Input_Desc (Get_Module (Get_Net_Parent (Port)),
+                                    Get_Output_Idx (Port)).Name;
          end;
       else
          Name := Get_Instance_Name (Get_Net_Parent (Prev_Val));
@@ -1199,6 +1238,161 @@ package body Netlists.Inference is
       end if;
    end Find_Longest_Loop;
 
+   --  Whether N, through muxes and concatenations, depends on PREV_VAL.  SEEN
+   --  contains the instances already walked.
+   function Has_Feedback
+     (N : Net;
+      Prev_Val : Net;
+      Seen : in out Netlists.Internings.Dyn_Instance_Interning.Instance)
+     return Boolean
+   is
+      use Netlists.Internings.Dyn_Instance_Interning;
+      Inst : constant Instance := Get_Net_Parent (N);
+      Last : constant Index_Type'Base := Last_Index (Seen);
+      Idx : Index_Type;
+   begin
+      if N = Prev_Val then
+         return True;
+      end if;
+      Get_Index (Seen, Inst, Idx);
+      if Idx <= Last then
+         return False;
+      end if;
+      case Get_Id (Inst) is
+         when Id_Mux2 =>
+            return Has_Feedback (Get_Input_Net (Inst, 1), Prev_Val, Seen)
+              or else Has_Feedback
+                        (Get_Input_Net (Inst, 2), Prev_Val, Seen);
+         when Id_Extract =>
+            return Has_Feedback (Get_Input_Net (Inst, 0), Prev_Val, Seen);
+         when Concat_Module_Id =>
+            for I in 1 .. Get_Nbr_Inputs (Inst) loop
+               if Has_Feedback (Get_Input_Net (Inst, I - 1), Prev_Val, Seen)
+               then
+                  return True;
+               end if;
+            end loop;
+            return False;
+         when others =>
+            return False;
+      end case;
+   end Has_Feedback;
+
+   --  Return a concatenation with a feedback between VAL and the clock muxes
+   --  (if any).  Such a concatenation hides the loop.
+   function Find_Loop_Concat
+     (N : Net;
+      Prev_Val : Net;
+      Seen : in out Netlists.Internings.Dyn_Instance_Interning.Instance;
+      Feed : in out Netlists.Internings.Dyn_Instance_Interning.Instance)
+     return Instance
+   is
+      use Netlists.Internings.Dyn_Instance_Interning;
+      Inst : constant Instance := Get_Net_Parent (N);
+      Last : constant Index_Type'Base := Last_Index (Seen);
+      Idx : Index_Type;
+      Res : Instance;
+   begin
+      Get_Index (Seen, Inst, Idx);
+      if Idx <= Last then
+         return No_Instance;
+      end if;
+      case Get_Id (Inst) is
+         when Id_Mux2 =>
+            if Has_Clock (Get_Driver (Get_Mux2_Sel (Inst))) then
+               return No_Instance;
+            end if;
+            Res := Find_Loop_Concat
+              (Get_Input_Net (Inst, 1), Prev_Val, Seen, Feed);
+            if Res = No_Instance then
+               Res := Find_Loop_Concat
+                 (Get_Input_Net (Inst, 2), Prev_Val, Seen, Feed);
+            end if;
+            return Res;
+         when Concat_Module_Id =>
+            if Has_Feedback (N, Prev_Val, Feed) then
+               return Inst;
+            end if;
+            return No_Instance;
+         when others =>
+            return No_Instance;
+      end case;
+   end Find_Loop_Concat;
+
+   --  Remove the muxes and concatenations which are no more used.
+   procedure Remove_Unused (N : Net)
+   is
+      Inst : constant Instance := Get_Net_Parent (N);
+      Nbr : Port_Nbr;
+   begin
+      if Is_Connected (N) then
+         return;
+      end if;
+      case Get_Id (Inst) is
+         when Id_Mux2 =>
+            Nbr := 3;
+         when Id_Extract =>
+            Nbr := 1;
+         when Concat_Module_Id =>
+            Nbr := Get_Nbr_Inputs (Inst);
+         when others =>
+            return;
+      end case;
+      --  One input at a time, as a net may be used by several of them.
+      for I in 1 .. Nbr loop
+         Remove_Unused (Disconnect_And_Get (Inst, I - 1));
+      end loop;
+      Remove_Instance (Inst);
+   end Remove_Unused;
+
+   function Infere (Ctxt : Context_Acc;
+                    Val : Net;
+                    Off : Uns32;
+                    Prev_Val : Net;
+                    Loc : Location_Type) return Net;
+
+   --  Infere separately the parts of VAL defined by the inputs of CAT, and
+   --  concatenate the results.
+   function Infere_Parts (Ctxt : Context_Acc;
+                          Val : Net;
+                          Off : Uns32;
+                          Prev_Val : Net;
+                          Cat : Instance;
+                          Loc : Location_Type) return Net
+   is
+      Nbr : constant Port_Nbr := Get_Nbr_Inputs (Cat);
+      Parts : array (1 .. Nbr) of Net;
+      Offs : array (1 .. Nbr) of Uns32;
+      Concat : Netlists.Concats.Concat_Type;
+      Last_Mux : Instance;
+      Poff : Uns32;
+      W : Width;
+      Res : Net;
+   begin
+      --  The first input of CAT is the most significant part.
+      Poff := 0;
+      for I in reverse Parts'Range loop
+         W := Get_Width (Get_Input_Net (Cat, I - 1));
+         Offs (I) := Poff;
+         Parts (I) := Val;
+         Last_Mux := No_Instance;
+         Push_Extract (Ctxt, Parts (I), Poff, Last_Mux, W);
+         Poff := Poff + W;
+      end loop;
+
+      for I in reverse Parts'Range loop
+         Netlists.Concats.Append
+           (Concat,
+            Infere (Ctxt, Parts (I), Off + Offs (I), Prev_Val, Loc));
+      end loop;
+      Netlists.Concats.Build (Ctxt, Concat, Loc, Res);
+
+      --  VAL may also be read, for example when the target is a variable.
+      Redirect_Inputs (Val, Res);
+      Remove_Unused (Val);
+      return Res;
+   end Infere_Parts;
+
    --  To be called when there is an assignment to a signal/output of VAL and
    --  the previous value is PREV_VAL (an Id_Signal or Id_Output).
    --  If there is a loop, infere a dff or a latch or emit an error.
@@ -1241,12 +1435,34 @@ package body Netlists.Inference is
 
       First_Mux := Get_Net_Parent (Val);
 
-      if Has_One_Connection (Prev_Val) and then not Is_Connected (Val) then
+      if Has_One_Connection (Prev_Val) and then not Is_Connected (Val)
+        and then not Is_Inout_Value (Prev_Val)
+      then
          --  Value is not used, to be removed.  Do not try to infere anything.
          --  Conditions:
          --   * Prev_val must be connected once (to create a loop).
          --   * Val must not be connected (for variables).
+         --   * Not an inout port.
          return Val;
+      end if;
+
+      --  A concatenation between VAL and the clock hides the loops: handle
+      --  separately each of its parts.
+      if Get_Id (First_Mux) = Id_Mux2 then
+         declare
+            use Netlists.Internings.Dyn_Instance_Interning;
+            Seen, Feed : Netlists.Internings.Dyn_Instance_Interning.Instance;
+            Cat : Instance;
+         begin
+            Init (Seen);
+            Init (Feed);
+            Cat := Find_Loop_Concat (Val, Prev_Val, Seen, Feed);
+            Free (Seen);
+            Free (Feed);
+            if Cat /= No_Instance then
+               return Infere_Parts (Ctxt, Val, Off, Prev_Val, Cat, Loc);
+            end if;
+         end;
       end if;
 
       --  Detect latches in case.
@@ -1541,5 +1757,64 @@ package body Netlists.Inference is
          Inst := Next_Inst;
       end loop;
    end Infere_Pass;
+
+   --  Whether N, a clock edge or a condition on it, only drives clocks (or
+   --  assertions).
+   function Only_Drives_Clocks (N : Net) return Boolean
+   is
+      Inp : Input;
+      Inst : Instance;
+   begin
+      Inp := Get_First_Sink (N);
+      while Inp /= No_Input loop
+         Inst := Get_Input_Parent (Inp);
+         case Get_Id (Inst) is
+            when Dff_Module_Id
+              | Id_Mdff
+              | Id_Midff =>
+               if Get_Input_Idx (Inp) /= 0 then
+                  return False;
+               end if;
+            when Id_Mem_Rd_Sync
+              | Id_Mem_Wr_Sync =>
+               if Get_Input_Idx (Inp) /= 2 then
+                  return False;
+               end if;
+            when Id_Assert
+              | Id_Assume
+              | Id_Cover
+              | Id_Assert_Cover =>
+               null;
+            when Dyadic_Module_Id
+              | Monadic_Module_Id
+              | Compare_Module_Id =>
+               --  A condition: clock and enable, or part of an assertion.
+               if not Only_Drives_Clocks (Get_Output (Inst, 0)) then
+                  return False;
+               end if;
+            when others =>
+               return False;
+         end case;
+         Inp := Get_Next_Sink (Inp);
+      end loop;
+      return True;
+   end Only_Drives_Clocks;
+
+   procedure Check_Clock_Edges (M : Module)
+   is
+      Inst : Instance;
+   begin
+      Inst := Get_First_Instance (M);
+      while Inst /= No_Instance loop
+         if Get_Id (Inst) in Edge_Module_Id
+           and then not Only_Drives_Clocks (Get_Output (Inst, 0))
+         then
+            Error_Msg_Netlist
+              (Get_Location (Inst),
+               "cannot infer a flip-flop for this clock edge");
+         end if;
+         Inst := Get_Next_Instance (Inst);
+      end loop;
+   end Check_Clock_Edges;
 
 end Netlists.Inference;

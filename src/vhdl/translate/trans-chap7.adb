@@ -846,6 +846,124 @@ package body Trans.Chap7 is
         (Res, Get_Return_Type (Imp), Res_Type, Mode_Value, Left);
    end Translate_Operator_Function_Call;
 
+   --  Return the run-time routine which computes the same as the function
+   --  IMP of an ieee library, or O_Dnode_Null if there is none.
+   function Get_Ieee_Runtime_Function (Imp : Iir) return O_Dnode is
+   begin
+      --  Not an interface function (generic).
+      if Get_Kind (Imp) /= Iir_Kind_Function_Declaration then
+         return O_Dnode_Null;
+      end if;
+
+      case Get_Implicit_Definition (Imp) is
+         when Iir_Predefined_Ieee_Numeric_Std_Add_Uns_Uns =>
+            return Ghdl_Numeric_Std_Add_Uns;
+         when Iir_Predefined_Ieee_Numeric_Std_Add_Sgn_Sgn =>
+            return Ghdl_Numeric_Std_Add_Sgn;
+         when Iir_Predefined_Ieee_Numeric_Std_Sub_Uns_Uns =>
+            return Ghdl_Numeric_Std_Sub_Uns;
+         when Iir_Predefined_Ieee_Numeric_Std_Sub_Sgn_Sgn =>
+            return Ghdl_Numeric_Std_Sub_Sgn;
+         when others =>
+            return O_Dnode_Null;
+      end case;
+   end Get_Ieee_Runtime_Function;
+
+   --  Call SUBPRG instead of the dyadic function IMP.  The routine returns
+   --  the elements of a vector, whose range is (length - 1 downto 0), or
+   --  (0 downto 1) for a null array, as in ieee.numeric_std.
+   function Translate_Ieee_Runtime_Call (Subprg : O_Dnode;
+                                         Imp : Iir;
+                                         Left, Right : Iir;
+                                         Res_Type : Iir)
+                                        return O_Enode
+   is
+      Arg_Type : constant Iir := Get_Base_Type
+        (Get_Type (Get_Interface_Declaration_Chain (Imp)));
+      Ret_Type : constant Iir := Get_Base_Type (Get_Return_Type (Imp));
+      Arg_Info : constant Type_Info_Acc := Get_Info (Arg_Type);
+      Res_Info : constant Type_Info_Acc := Get_Info (Ret_Type);
+      L, R, Str_Len, Bnd, Rng, Res : Mnode;
+      Len : O_Dnode;
+      If_Blk : O_If_Block;
+      Assoc : O_Assoc_List;
+
+      procedure New_Array_Association (Arr : Mnode) is
+      begin
+         New_Association
+           (Assoc, New_Convert_Ov (M2Addr (Chap3.Get_Composite_Base (Arr)),
+                                   Ghdl_Ptr_Type));
+         New_Association
+           (Assoc, M2E (Chap3.Range_To_Length
+                          (Chap3.Get_Array_Range (Arr, Arg_Type, 1))));
+      end New_Array_Association;
+
+      procedure Set_Bounds (Left, Right : O_Enode) is
+      begin
+         New_Assign_Stmt (M2Lv (Chap3.Range_To_Left (Rng)), Left);
+         New_Assign_Stmt (M2Lv (Chap3.Range_To_Right (Rng)), Right);
+      end Set_Bounds;
+
+      function Int_Lit (V : Integer_64) return O_Enode is
+      begin
+         return New_Lit (New_Signed_Literal (Std_Integer_Otype, V));
+      end Int_Lit;
+   begin
+      L := Stabilize (E2M (Translate_Expression (Left, Arg_Type),
+                           Arg_Info, Mode_Value));
+      R := Stabilize (E2M (Translate_Expression (Right, Arg_Type),
+                           Arg_Info, Mode_Value));
+
+      Str_Len := Dv2M (Create_Temp (Ghdl_Str_Len_Type_Node),
+                       null, Mode_Value,
+                       Ghdl_Str_Len_Type_Node, Ghdl_Str_Len_Ptr_Node);
+      Create_Temp_Stack2_Mark;
+      Start_Association (Assoc, Subprg);
+      New_Association (Assoc, M2Addr (Str_Len));
+      New_Array_Association (L);
+      New_Array_Association (R);
+      New_Procedure_Call (Assoc);
+
+      --  Build the fat pointer of the result.
+      Res := Create_Temp (Res_Info);
+      Bnd := Dv2M (Create_Temp (Res_Info.B.Bounds_Type),
+                   null, Mode_Value,
+                   Res_Info.B.Bounds_Type, Res_Info.B.Bounds_Ptr_Type);
+      New_Assign_Stmt
+        (M2Lp (Chap3.Get_Composite_Base (Res)),
+         New_Convert_Ov
+           (New_Value (New_Selected_Element (M2Lv (Str_Len),
+                                             Ghdl_Str_Len_Type_Str_Field)),
+            Res_Info.B.Base_Ptr_Type (Mode_Value)));
+      New_Assign_Stmt
+        (M2Lp (Chap3.Get_Composite_Bounds (Res)), M2Addr (Bnd));
+
+      Len := Create_Temp_Init
+        (Ghdl_Index_Type,
+         New_Value (New_Selected_Element (M2Lv (Str_Len),
+                                          Ghdl_Str_Len_Type_Len_Field)));
+      Rng := Stabilize (Chap3.Bounds_To_Range (Bnd, Ret_Type, 1));
+      New_Assign_Stmt (M2Lv (Chap3.Range_To_Length (Rng)),
+                       New_Obj_Value (Len));
+      New_Assign_Stmt (M2Lv (Chap3.Range_To_Dir (Rng)),
+                       New_Lit (Ghdl_Dir_Downto_Node));
+      Start_If_Stmt (If_Blk, New_Compare_Op (ON_Eq, New_Obj_Value (Len),
+                                             New_Lit (Ghdl_Index_0),
+                                             Ghdl_Bool_Type));
+      Set_Bounds (Int_Lit (0), Int_Lit (1));
+      New_Else_Stmt (If_Blk);
+      Set_Bounds
+        (New_Dyadic_Op (ON_Sub_Ov,
+                        New_Convert_Ov (New_Obj_Value (Len),
+                                        Std_Integer_Otype),
+                        Int_Lit (1)),
+         Int_Lit (0));
+      Finish_If_Stmt (If_Blk);
+
+      return Translate_Implicit_Conv
+        (M2E (Res), Get_Return_Type (Imp), Res_Type, Mode_Value, Left);
+   end Translate_Ieee_Runtime_Call;
+
    procedure Convert_Constrained_To_Unconstrained
      (Res : in out Mnode; Expr : Mnode)
    is
@@ -1014,8 +1132,9 @@ package body Trans.Chap7 is
                   Do_Copy, Failure_Label);
             end;
          when Iir_Kind_Record_Type_Definition =>
-            --  Not derived by definition
-            raise Internal_Error;
+            --  Two copies of the same type, one of them through an interface
+            --  package: all the constraints are the same.
+            null;
          when Iir_Kind_Record_Subtype_Definition =>
             declare
                Expr_Els : constant Iir_Flist :=
@@ -3668,8 +3787,8 @@ package body Trans.Chap7 is
             Aggr);
       end Check_Choice_Direction;
 
-      --  If the choice of ASSOC (whose expression is a vector) is a null range,
-      --  check the direction and the length.
+      --  If the choice of ASSOC (whose expression is a vector) is a null
+      --  range, check the direction and the length.
       procedure Check_Null_Choice (Assoc : Iir)
       is
          Rng : constant Iir :=
@@ -4740,6 +4859,80 @@ package body Trans.Chap7 is
       return New_Convert_Ov (New_Function_Call (Constr), Ptype);
    end Gen_Deref;
 
+   function Bounds_Acc_To_Fat_Pointer (Ptr : O_Dnode; Acc_Type : Iir)
+                                      return Mnode
+   is
+      D_Type   : constant Iir :=
+        Get_Designated_Type (Get_Base_Type (Acc_Type));
+      D_Info   : constant Type_Info_Acc := Get_Info (D_Type);
+      Res : Mnode;
+   begin
+      Res := Dv2M (Create_Temp (D_Info.Ortho_Type (Mode_Value)),
+                   D_Info, Mode_Value);
+
+      New_Assign_Stmt
+        (M2Lp (Chap3.Get_Composite_Bounds (Res)),
+         New_Convert_Ov (New_Obj_Value (Ptr), D_Info.B.Bounds_Ptr_Type));
+      New_Assign_Stmt
+        (M2Lp (Chap3.Get_Composite_Base (Res)),
+         Chap3.Get_Bounds_Acc_Base (New_Obj_Value (Ptr), D_Type));
+      return Res;
+   end Bounds_Acc_To_Fat_Pointer;
+
+   --  Allocate an array of type D_TYPE (accessed by a pointer to its bounds)
+   --  and build the aggregate AGGR directly in it: the object may be too large
+   --  for a temporary on the stack.  Store the access value in SLOT.
+   procedure Translate_Allocator_Aggregate
+     (Slot : O_Dnode; Aggr : Iir; Q_Type : Iir; D_Type : Iir; A_Type : Iir)
+   is
+      D_Info : constant Type_Info_Acc := Get_Info (D_Type);
+      Ptr_Type : constant O_Tnode := D_Info.Ortho_Ptr_Type (Mode_Value);
+      Aggr_Type : Iir;
+      Tinfo : Type_Info_Acc;
+      Bounds : Mnode;
+      Bounds_Size : O_Cnode;
+      Ptr : O_Dnode;
+   begin
+      --  Same choice of the subtype as Translate_Aggregate_Expression, so
+      --  that the bounds and the checks don't depend on where the aggregate
+      --  is built.
+      Aggr_Type := Get_Type (Aggr);
+      if Is_Fully_Constrained_Type (Q_Type) then
+         Aggr_Type := Q_Type;
+      end if;
+
+      if Get_Constraint_State (Aggr_Type) /= Fully_Constrained then
+         Tinfo := Get_Info (Aggr_Type);
+         if Tinfo = null then
+            Aggr_Type := Get_Base_Type (Aggr_Type);
+            Tinfo := Get_Info (Aggr_Type);
+         end if;
+         Bounds := Create_Temp_Bounds (Tinfo);
+         Translate_Aggregate_Bounds (Bounds, Aggr, Mode_Value);
+      else
+         Chap3.Create_Composite_Subtype (Aggr_Type);
+         Bounds := Stabilize (Chap3.Get_Composite_Type_Bounds (Aggr_Type));
+      end if;
+
+      Bounds_Size := New_Sizeof (D_Info.B.Bounds_Type, Ghdl_Index_Type);
+      New_Assign_Stmt
+        (New_Obj (Slot),
+         Gen_Heap_Alloc
+           (New_Dyadic_Op
+              (ON_Add_Ov,
+               New_Lit (Bounds_Size),
+               Chap3.Get_Subtype_Size (D_Type, Bounds, Mode_Value))));
+
+      Ptr := Create_Temp (Ptr_Type);
+      New_Assign_Stmt
+        (New_Obj (Ptr), Gen_Deref (New_Obj_Value (Slot), Ptr_Type));
+      Gen_Memcpy
+        (New_Obj_Value (Ptr), M2Addr (Bounds), New_Lit (Bounds_Size));
+
+      Translate_Aggregate
+        (Bounds_Acc_To_Fat_Pointer (Ptr, A_Type), Aggr_Type, Aggr);
+   end Translate_Allocator_Aggregate;
+
    function Translate_Allocator_By_Expression (Expr : Iir) return O_Enode
    is
       --  TODO: the constraint from an access subtype is ignored.
@@ -4749,7 +4942,24 @@ package body Trans.Chap7 is
       D_Info : constant Type_Info_Acc := Get_Info (D_Type);
       Val    : O_Enode;
       Slot : O_Dnode;
+      Sub_Expr : Iir;
    begin
+      Sub_Expr := Get_Expression (Expr);
+      if Get_Kind (Sub_Expr) = Iir_Kind_Qualified_Expression then
+         Sub_Expr := Get_Expression (Sub_Expr);
+      end if;
+      if A_Info.Type_Mode = Type_Mode_Bounds_Acc
+        and then Get_Kind (Sub_Expr) = Iir_Kind_Aggregate
+        and then Get_Expr_Staticness (Sub_Expr) /= Locally
+        and then Get_Kind (D_Type) in Iir_Kinds_Array_Type_Definition
+        and then Is_Fully_Constrained_Type (Get_Element_Subtype (D_Type))
+      then
+         Slot := Create_Temp (Ghdl_Access_Type);
+         Translate_Allocator_Aggregate
+           (Slot, Sub_Expr, Get_Type (Get_Expression (Expr)), D_Type, A_Type);
+         return New_Obj_Value (Slot);
+      end if;
+
       --  Compute the expression.
       Val := Translate_Expression (Get_Expression (Expr), D_Type);
 
@@ -4827,26 +5037,6 @@ package body Trans.Chap7 is
 
       return New_Obj_Value (Slot);
    end Translate_Allocator_By_Expression;
-
-   function Bounds_Acc_To_Fat_Pointer (Ptr : O_Dnode; Acc_Type : Iir)
-                                      return Mnode
-   is
-      D_Type   : constant Iir :=
-        Get_Designated_Type (Get_Base_Type (Acc_Type));
-      D_Info   : constant Type_Info_Acc := Get_Info (D_Type);
-      Res : Mnode;
-   begin
-      Res := Dv2M (Create_Temp (D_Info.Ortho_Type (Mode_Value)),
-                   D_Info, Mode_Value);
-
-      New_Assign_Stmt
-        (M2Lp (Chap3.Get_Composite_Bounds (Res)),
-         New_Convert_Ov (New_Obj_Value (Ptr), D_Info.B.Bounds_Ptr_Type));
-      New_Assign_Stmt
-        (M2Lp (Chap3.Get_Composite_Base (Res)),
-         Chap3.Get_Bounds_Acc_Base (New_Obj_Value (Ptr), D_Type));
-      return Res;
-   end Bounds_Acc_To_Fat_Pointer;
 
    function Translate_Allocator_By_Subtype (Expr : Iir) return O_Enode
    is
@@ -4930,6 +5120,7 @@ package body Trans.Chap7 is
    end Translate_Allocator_By_Subtype;
 
    --  Likewise, but only for arrays.
+   --  Note: RES and SRC must be stable.
    procedure Translate_Type_Conversion_Only_Array_Bounds
      (Res : Mnode; Src : Mnode; Res_Type : Iir; Src_Type : Iir; Loc : Iir)
    is
@@ -5045,7 +5236,7 @@ package body Trans.Chap7 is
    begin
       if Get_Kind (Res_Type) in Iir_Kinds_Array_Type_Definition then
          Translate_Type_Conversion_Only_Array_Bounds
-           (Res, Src, Res_Type, Src_Type, Loc);
+           (Stabilize (Res), Stabilize (Src), Res_Type, Src_Type, Loc);
       else
          --  Conversion between records are only possible for the same type.
          pragma Assert (Get_Base_Type (Res_Type) = Get_Base_Type (Src_Type));
@@ -5710,6 +5901,10 @@ package body Trans.Chap7 is
             if Is_Implicit_Subprogram (Imp) then
                return Translate_Predefined_Operator
                  (Expr, Get_Left (Expr), Get_Right (Expr), Res_Type);
+            elsif Get_Ieee_Runtime_Function (Imp) /= O_Dnode_Null then
+               return Translate_Ieee_Runtime_Call
+                 (Get_Ieee_Runtime_Function (Imp), Imp,
+                  Get_Left (Expr), Get_Right (Expr), Res_Type);
             else
                return Translate_Operator_Function_Call
                  (Expr, Get_Left (Expr), Get_Right (Expr), Res_Type);
@@ -5752,6 +5947,18 @@ package body Trans.Chap7 is
                   Vhdl.Canon.Canon_Subprogram_Call (Expr);
                   Trans.Update_Node_Infos;
                   Assoc_Chain := Get_Parameter_Association_Chain (Expr);
+                  --  Such as "+" (L, R), unless associated by element.
+                  if Get_Ieee_Runtime_Function (Imp) /= O_Dnode_Null
+                    and then (Get_Kind (Assoc_Chain)
+                                = Iir_Kind_Association_Element_By_Expression)
+                    and then (Get_Kind (Get_Chain (Assoc_Chain))
+                                = Iir_Kind_Association_Element_By_Expression)
+                  then
+                     return Translate_Ieee_Runtime_Call
+                       (Get_Ieee_Runtime_Function (Imp), Imp,
+                        Get_Actual (Assoc_Chain),
+                        Get_Actual (Get_Chain (Assoc_Chain)), Res_Type);
+                  end if;
                   Res := Chap8.Translate_Subprogram_Call
                     (Expr, Assoc_Chain, Get_Method_Object (Expr));
                   Expr_Type := Get_Return_Type (Imp);
